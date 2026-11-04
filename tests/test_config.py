@@ -375,4 +375,3 @@ def test_oracle_address_absent_from_yaml():
         auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
 
     assert auto_disp_cfg.oracle_address is None
-

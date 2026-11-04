@@ -81,11 +81,11 @@ async def dispute(
 
     # TellorOracleAddress queryIds are not in monitored_feeds; allow them through
     # when the chain is on the allowlist and has a configured expected address.
+    oracle_addresses = disp_cfg.oracle_address or {}
     oracle_ok = (
         new_report.query_type == "TellorOracleAddress"
-        and bool(disp_cfg.oracle_address)
         and new_report.chain_id in TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS
-        and new_report.chain_id in disp_cfg.oracle_address
+        and new_report.chain_id in oracle_addresses
     )
 
     if not meant_to_dispute and not oracle_ok:
