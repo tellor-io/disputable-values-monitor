@@ -1,4 +1,13 @@
  # AutoDisputer configuration file
+# Expected reported answer for TellorOracleAddress queries, per chain id.
+# Reports whose value differs from the address here are auto-disputed
+# (only on chains in TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS: mainnet, Sepolia).
+# Chains absent from this map are alert-only for TellorOracleAddress.
+# The address is the bridge address that should be REPORTED, not the oracle
+# pointer stored inside the bridge.
+oracle_address:
+  1: "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E" # mainnet palmito bridge (TokenBridgeV2)
+  11155111: "0x55355157703A44f7516FBB831333317E98944e32" # sepolia palmito bridge
 feeds: # please reference https://github.com/tellor-io/dataSpecs/tree/main/types for examples of QueryTypes w/ Query Parameters
 #ETH/USD
   - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"

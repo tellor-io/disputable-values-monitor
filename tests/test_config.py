@@ -294,3 +294,85 @@ def test_duplicate_query_id_sets_config_error():
 
     assert auto_disp_cfg.config_error is not None
     assert "Duplicate query id" in auto_disp_cfg.config_error
+
+
+def test_oracle_address_map_parsed_from_yaml():
+    """test that an oracle_address chain_id->address map is read from the YAML config"""
+
+    yaml_content = """
+    oracle_address:
+      1: "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E"
+      11155111: "0x55355157703A44f7516FBB831333317E98944e32"
+
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.95
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+
+    assert auto_disp_cfg.oracle_address == {
+        1: "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E",
+        11155111: "0x55355157703A44f7516FBB831333317E98944e32",
+    }
+
+
+def test_oracle_address_map_keys_coerced_to_int():
+    """test that YAML string chain-id keys are coerced to int"""
+
+    yaml_content = """
+    oracle_address:
+      "1": "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E"
+
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.95
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+
+    assert auto_disp_cfg.oracle_address == {1: "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E"}
+    assert all(isinstance(k, int) for k in auto_disp_cfg.oracle_address)
+
+
+def test_oracle_address_scalar_falls_back_to_mainnet():
+    """test that a legacy scalar oracle_address is treated as a mainnet (chain_id 1) entry"""
+
+    yaml_content = """
+    oracle_address: "0xD9157453E2668B2fc45b7A803D3FEF3642430cC0"
+
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.95
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+
+    assert auto_disp_cfg.oracle_address == {1: "0xD9157453E2668B2fc45b7A803D3FEF3642430cC0"}
+
+
+def test_oracle_address_absent_from_yaml():
+    """test that oracle_address defaults to None when absent"""
+
+    yaml_content = """
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.95
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+
+    assert auto_disp_cfg.oracle_address is None
+
