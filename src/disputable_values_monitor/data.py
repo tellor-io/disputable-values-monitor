@@ -572,6 +572,7 @@ async def parse_new_report_event(
     confidence_threshold: float,
     monitored_feeds: List[MonitoredFeed],
     see_all_values: bool = False,
+    oracle_address: Optional[Dict[int, str]] = None,
 ) -> Optional[NewReport]:
     """Parse a NewReport event."""
 
@@ -611,8 +612,24 @@ async def parse_new_report_event(
             new_report.query_type = peeked
             new_report.asset = "N/A"
             new_report.currency = "N/A"
-            new_report.value = event_data.args._value
             new_report.alertable_str = "❗❗❗❗ VERY IMPORTANT DATA SUBMISSION ❗❗❗❗"
+            if peeked == "TellorOracleAddress":
+                # the reported value is an address; decode it so it can be
+                # compared against the configured expected address, falling
+                # back to the raw hex (e.g. a non-32-byte payload) so the
+                # report still alerts and compares as disputable
+                try:
+                    new_report.value = eth_abi.decode(["address"], event_data.args._value)[0]
+                except (eth_abi.exceptions.DecodingError, ValueError):
+                    new_report.value = "0x" + bytes(event_data.args._value).hex()
+                if oracle_address and chain_id in oracle_address:
+                    # auto-dispute any reported address differing from the configured one
+                    expected = oracle_address[chain_id]
+                    reported = str(new_report.value)
+                    new_report.disputable = expected.lower() != reported.lower()
+                    new_report.disputable_str = disputable_str(new_report.disputable, new_report.query_id)
+            else:
+                new_report.value = event_data.args._value
             return new_report
         logger.error(f"Unable to form query from queryData of query type {peeked}")
         return None
@@ -691,6 +708,12 @@ async def parse_new_report_event(
 
     if new_report.query_type in ALWAYS_ALERT_QUERY_TYPES:
         new_report.alertable_str = "❗❗❗❗ VERY IMPORTANT DATA SUBMISSION ❗❗❗❗"
+        if new_report.query_type == "TellorOracleAddress" and oracle_address and chain_id in oracle_address:
+            # auto-dispute any reported address differing from the configured one
+            expected = oracle_address[chain_id]
+            reported = str(new_report.value)
+            new_report.disputable = expected.lower() != reported.lower()
+            new_report.disputable_str = disputable_str(new_report.disputable, new_report.query_id)
         return new_report
 
     if monitored_feed is not None:

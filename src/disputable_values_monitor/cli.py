@@ -283,6 +283,7 @@ async def start(
                         monitored_feeds=monitored_feeds,
                         log=event,
                         confidence_threshold=confidence_threshold,
+                        oracle_address=disp_cfg.oracle_address,
                     )
                 except Exception as e:
                     logger.error(f"unable to parse new report event on chain_id {chain_id}: {e}")
