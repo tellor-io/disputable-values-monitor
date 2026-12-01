@@ -64,32 +64,37 @@ class AutoDisputerConfig:
 
         monitored_feeds = []
         for i in range(len(self.box.feeds)):
+            # a bad entry only skips itself; the good feeds keep being monitored
+            label = f"feed #{i + 1} in disputer-config.yaml"
             try:
                 # parse query type from YAML
                 try:
                     if hasattr(self.box.feeds[i], "query_id"):
                         query_id = self.box.feeds[i].query_id[2:]
+                        label += f" (query_id {query_id})"
                         catalog_entry = query_catalog.find(query_id=query_id)
                         if not catalog_entry:
-                            logger.error(f"No corresponding datafeed found for query id: {query_id}")
-                            return None
+                            logger.error(f"No corresponding datafeed found for {label}")
+                            continue
                         # if catalog entry exists for query id, feed exists
                         datafeed: DataFeed[Any] = CATALOG_FEEDS.get(catalog_entry[0].tag)
                     elif hasattr(self.box.feeds[i], "query_type"):
                         query_type = self.box.feeds[i].query_type
+                        label += f" (query_type {query_type})"
                         datafeed = DATAFEED_BUILDER_MAPPING[query_type]
                     else:
-                        logger.error("Invalid query id or query type provided in disputer-config.yaml")
+                        logger.error(f"Invalid query id or query type provided for {label}")
+                        continue
                 except AttributeError as e:
-                    logger.error(f"Python Box attribute error: {e}")
-                    return None
+                    logger.error(f"Python Box attribute error for {label}: {e}")
+                    continue
                 except TypeError as e:
-                    logger.error(f"Python Box type error: {e}")
-                    return None
+                    logger.error(f"Python Box type error for {label}: {e}")
+                    continue
 
             except KeyError:
-                logger.error(f"No corresponding datafeed found for query id: {query_id}\n")
-                return None
+                logger.error(f"No corresponding datafeed found for {label}\n")
+                continue
 
             try:
                 # parse query type from YAML
@@ -109,18 +114,18 @@ class AutoDisputerConfig:
                             yaml_disp_amount = self.box.feeds[i].thresholds.get("disp_amount")
                             threshold_disp_amount = yaml_disp_amount if yaml_disp_amount else self.confidence
                 except AttributeError as e:
-                    logging.error(f"Python Box attribute error: {e}")
-                    return None
+                    logging.error(f"Python Box attribute error for {label}: {e}")
+                    continue
                 except TypeError as e:
-                    logging.error(f"Python Box attribute error: {e}")
-                    return None
+                    logging.error(f"Python Box type error for {label}: {e}")
+                    continue
 
                 thresholds: Thresholds = Thresholds(
                     Metrics[threshold_type], alrt_amount=threshold_alrt_amount, disp_amount=threshold_disp_amount
                 )
             except KeyError as e:
-                logging.error(f"Unsupported threshold or datafeed: {e}\n")
-                return None
+                logging.error(f"Unsupported threshold or datafeed for {label}: {e}\n")
+                continue
             monitored_feeds.append(MonitoredFeed(datafeed, thresholds))
 
         return monitored_feeds

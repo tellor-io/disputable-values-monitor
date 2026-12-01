@@ -64,7 +64,8 @@ def test_build_multiple_feeds_from_yaml():
 
 
 def test_invalid_yaml_config():
-    """test that an invalid yaml file does not become an AutoDisputerConfig object"""
+    """test that a bad feeds entry is skipped while the valid entry is kept
+    (fail-soft: only a file-level YAML parse error aborts the whole load)"""
 
     yaml_content = """
     feeds:
@@ -83,7 +84,7 @@ def test_invalid_yaml_config():
     with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
         auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
 
-    assert not auto_disp_cfg.monitored_feeds
+    assert len(auto_disp_cfg.monitored_feeds) == 1
 
 
 def test_unsupported_threshold_metric_logs_keyerror_branch():
@@ -162,3 +163,45 @@ def test_alert_only_mode_disp_amount_follows_alrt_amount():
     thresholds = auto_disp_cfg.monitored_feeds[0].thresholds
     assert thresholds.alrt_amount == 0.2
     assert thresholds.disp_amount == 0.2
+
+
+def test_unknown_query_id_skips_only_that_entry():
+    """one unresolvable query_id must not discard the resolvable feeds"""
+
+    yaml_content = """
+feeds:
+  - query_id: "0x5c13cd9c97dbb98f2429c101a2a8150e6c7a0ddaff6124ee176a3a411067ded0"
+    thresholds:
+      type: Percentage
+      alrt_amount: 0.25
+      disp_amount: 0.75
+  - query_id: "0x69842752cdcd5ef930168353982bd7a3a62a76dde34ff8aef106d1abf10b9472"
+    thresholds:
+      type: Percentage
+      alrt_amount: 0.25
+      disp_amount: 0.75
+"""
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=False, confidence_threshold=0.10)
+
+    assert auto_disp_cfg.monitored_feeds is not None
+    assert len(auto_disp_cfg.monitored_feeds) == 1
+
+
+def test_all_feeds_bad_yields_empty_list():
+    """when every entry is bad the list is empty, so the CLI guard still fires"""
+
+    yaml_content = """
+feeds:
+  - query_id: "0x69842752cdcd5ef930168353982bd7a3a62a76dde34ff8aef106d1abf10b9472"
+    thresholds:
+      type: Percentage
+      alrt_amount: 0.25
+      disp_amount: 0.75
+"""
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=False, confidence_threshold=0.10)
+
+    assert auto_disp_cfg.monitored_feeds == []
