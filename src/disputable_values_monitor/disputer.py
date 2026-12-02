@@ -68,7 +68,7 @@ async def dispute(
         try:
             disputable_query_id = feed.feed.query.query_id.hex()
         except Exception:
-            pass
+            continue
         disputable_query_ids.append(disputable_query_id)
 
     meant_to_dispute = new_report.query_id[2:] in disputable_query_ids

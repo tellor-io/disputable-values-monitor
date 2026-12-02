@@ -155,7 +155,7 @@ async def start(
             confidence_threshold=confidence_threshold,
         )
         if not disp_cfg.monitored_feeds:
-            logger.error("No feeds set for monitoring, please check configs in ./disputer-config.yaml")
+            logger.error("No valid feeds loaded from ./disputer-config.yaml, retrying next poll")
             sleep(wait)
             continue
         monitored_feeds = disp_cfg.monitored_feeds
