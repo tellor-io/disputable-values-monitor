@@ -1,5 +1,6 @@
 """CLI dashboard to display recent values reported to Tellor oracles."""
 
+import json
 import logging
 import warnings
 from time import sleep
@@ -15,14 +16,17 @@ from telliot_core.cli.utils import async_run
 
 from disputable_values_monitor import WAIT_PERIOD
 from disputable_values_monitor.config import AutoDisputerConfig
+from disputable_values_monitor.data import Metrics
 from disputable_values_monitor.data import MonitoredFeed
 from disputable_values_monitor.data import chain_events
 from disputable_values_monitor.data import get_events
+from disputable_values_monitor.data import get_query_type
 from disputable_values_monitor.data import parse_new_report_event
 from disputable_values_monitor.discord import alert
 from disputable_values_monitor.discord import dispute_alert
 from disputable_values_monitor.discord import generic_alert
 from disputable_values_monitor.discord import get_alert_bot_1
+from disputable_values_monitor.discord import started_alert
 from disputable_values_monitor.disputer import dispute
 from disputable_values_monitor.utils import Topics
 from disputable_values_monitor.utils import clear_console
@@ -43,6 +47,45 @@ logger = get_logger(__name__)
 def print_title_info() -> None:
     """Prints the title info."""
     click.echo("Disputable Values Monitor Starting... 📒🔎📲")
+
+
+def describe_feed(feed: MonitoredFeed) -> str:
+    """Human-readable one-liner for a monitored feed and its thresholds."""
+    try:
+        descriptor = json.loads(feed.feed.query.descriptor)
+    except (TypeError, ValueError):
+        descriptor = {}
+    label = str(descriptor.get("type") or get_query_type(feed.feed.query))
+    if descriptor.get("asset") and descriptor.get("currency"):
+        label += f" {descriptor['asset'].upper()}/{descriptor['currency'].upper()}"
+    thresholds = feed.thresholds
+    if thresholds.metric == Metrics.Percentage:
+        limits = f"alert>{thresholds.alrt_amount:.0%} dispute>{thresholds.disp_amount:.0%}"
+    elif thresholds.metric == Metrics.Range:
+        limits = f"alert>{thresholds.alrt_amount} dispute>{thresholds.disp_amount}"
+    else:
+        limits = "equality"
+    return f"{label} ({limits})"
+
+
+def format_startup_config(
+    monitored_feeds: List[MonitoredFeed],
+    account: Optional[ChainedAccount],
+    is_disputing: bool,
+    wait: int,
+) -> str:
+    """Build the startup alert body: run mode, poll interval, and feed thresholds."""
+    if is_disputing and account is not None:
+        mode = f"auto-disputing with account: {account.name}"
+    else:
+        mode = "alerts only (no account)"
+    lines = [
+        f"Mode: {mode}",
+        f"Poll interval: {wait}s",
+        f"Monitored feeds ({len(monitored_feeds)}):",
+    ]
+    lines += [f"  - {describe_feed(feed)}" for feed in monitored_feeds]
+    return "\n".join(lines)
 
 
 @click.command()
@@ -136,6 +179,9 @@ async def start(
     if account is None and is_disputing:
         logger.error("No account selected for disputing")
         return
+
+    # Password (if any) accepted at this point: announce the monitoring config
+    started_alert(format_startup_config(monitored_feeds, account, is_disputing, wait))
 
     display_rows = []
     displayed_events = set()
