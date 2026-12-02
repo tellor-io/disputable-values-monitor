@@ -634,7 +634,11 @@ async def parse_new_report_event(
 
             if new_report.query_type not in auto_types:
                 logger.debug(f"Query type {new_report.query_type} doesn't have an auto source to compare value")
-                return None
+                # no auto source: keep the report so it still gets displayed and
+                # alerted as an unevaluated NEW VALUE
+                new_report.alertable_str = alertable_str(None, new_report.query_id)
+                new_report.disputable_str = disputable_str(None, new_report.query_id)
+                return new_report
             feed = DataFeed(query=q, source=get_source_from_data(event_data.args._queryData))
 
         monitored_feed = MonitoredFeed(feed, thresholds)
@@ -642,16 +646,14 @@ async def parse_new_report_event(
     alertable = await monitored_feed.is_alertable(cfg, new_report.value)
     disputable = await monitored_feed.is_disputable(cfg, new_report.value)
     if alertable is None:
-
-        if see_all_values:
-
-            new_report.alertable_str = alertable_str(alertable, new_report.query_id)
-            new_report.alertable = alertable
-
-            return new_report
-        else:
-            logger.info("unable to check disputability")
-            return None
+        # unable to check disputability: keep the report with an unevaluated
+        # verdict so it still gets displayed and alerted as a NEW VALUE
+        logger.info("unable to check disputability")
+        new_report.alertable_str = alertable_str(alertable, new_report.query_id)
+        new_report.alertable = alertable
+        new_report.disputable_str = disputable_str(disputable, new_report.query_id)
+        new_report.disputable = disputable
+        return new_report
     else:
         new_report.alertable_str = alertable_str(alertable, new_report.query_id)
         new_report.alertable = alertable

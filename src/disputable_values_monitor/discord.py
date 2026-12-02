@@ -65,6 +65,9 @@ def alert(all_values: bool, new_report: Any) -> None:
         msg = generate_alert_msg(new_report.alertable or disputable, True, new_report.link)
     elif new_report.alertable:
         msg = generate_alert_msg(True, False, new_report.link)
+    elif new_report.alertable is None:
+        # verdict never computed (report with no auto-dispute config): surface it
+        msg = generate_alert_msg(False, False, new_report.link)
     else:
         return
     send_discord_msg(msg)

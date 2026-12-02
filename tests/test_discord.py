@@ -163,3 +163,50 @@ def test_alert_bot_if_no_webhook(mock_getenv):
     assert isinstance(alert_bot, DiscordWebhook)
     assert alert_bot.url == "a"
     assert alert_bot.url is not None
+
+
+def test_alert_unevaluated_report_sends_new_value():
+    """a report with no auto-dispute config (verdict never computed, both
+    None) must still produce a NEW VALUE Discord message"""
+
+    r = NewReport(
+        "0xabc123",
+        int(time.time()),
+        1,
+        "etherscan.io/abc",
+        "SomeUnconfiguredType",
+        15.5,
+        "N/A",
+        "N/A",
+        "query id",
+        alertable=None,
+        disputable=None,
+    )
+    with mock.patch("disputable_values_monitor.discord.send_discord_msg") as send:
+        alert(False, r)
+
+    assert send.call_count == 1
+    assert "NEW VALUE" in send.call_args[0][0]
+
+
+def test_alert_evaluated_fine_report_stays_silent():
+    """an evaluated-and-fine report (alertable False, disputable False) keeps
+    staying silent"""
+
+    r = NewReport(
+        "0xabc123",
+        int(time.time()),
+        1,
+        "etherscan.io/abc",
+        "SpotPrice(ETH,USD)",
+        15.5,
+        "eth",
+        "usd",
+        "query id",
+        alertable=False,
+        disputable=False,
+    )
+    with mock.patch("disputable_values_monitor.discord.send_discord_msg") as send:
+        alert(False, r)
+
+    assert send.call_count == 0
