@@ -70,7 +70,9 @@ class AutoDisputerConfig:
                 # parse query type from YAML
                 try:
                     if hasattr(self.box.feeds[i], "query_id"):
-                        query_id = self.box.feeds[i].query_id[2:]
+                        # removeprefix, not [2:]: yaml entries may omit the 0x,
+                        # and a blind [2:] would eat two hex digits instead
+                        query_id = self.box.feeds[i].query_id.removeprefix("0x")
                         label += f" (query_id {query_id})"
                         catalog_entry = query_catalog.find(query_id=query_id)
                         if not catalog_entry:

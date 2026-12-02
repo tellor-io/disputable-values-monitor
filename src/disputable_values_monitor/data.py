@@ -582,7 +582,11 @@ async def parse_new_report_event(
                     # config entry, so it stays generic for the next EVMCall report
                     monitored_feed = MonitoredFeed(feed=DataFeed(query=q, source=source), thresholds=mf.thresholds)
 
-        if feed_qid == new_report.query_id:
+        # new_report.query_id carries a manual "0x" prefix (see line above the loop)
+        # while HexBytes(...).hex() has no prefix in hexbytes>=1.2; compare [2:].
+        # Comparing with the prefix silently dropped every configured feed match
+        # and re-evaluated reports at the default confidence_threshold instead.
+        if feed_qid == new_report.query_id[2:]:
             if new_report.query_type == "SpotPrice":
                 catalog_entry = query_catalog.find(query_id=new_report.query_id)
                 mf.feed = get_feed_from_catalog(catalog_entry[0].tag)

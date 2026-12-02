@@ -205,3 +205,23 @@ feeds:
         auto_disp_cfg = AutoDisputerConfig(is_disputing=False, confidence_threshold=0.10)
 
     assert auto_disp_cfg.monitored_feeds == []
+
+
+def test_query_id_accepted_with_and_without_0x_prefix():
+    """The loader must resolve catalog feeds whether or not the yaml entry carries 0x;
+    a blind [2:] previously ate two hex digits from un-prefixed ids."""
+    unprefixed = "83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+    yaml_content = f"""
+    feeds:
+    - query_id: "{unprefixed}"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.15
+        disp_amount: 0.95
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+
+    assert len(auto_disp_cfg.monitored_feeds) == 1
+    assert auto_disp_cfg.monitored_feeds[0].feed.query.query_id.hex() == unprefixed

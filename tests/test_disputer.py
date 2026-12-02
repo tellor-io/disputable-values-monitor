@@ -499,3 +499,32 @@ async def test_submit_tx_with_retries_no_retry_on_revert():
     assert not status.ok
     assert tx_receipt is revert_receipt
     assert send.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_configured_feed_thresholds_applied_after_qid_match(setup, eth_usd_report_log):
+    """Regression: HexBytes(...).hex() dropped the 0x prefix in hexbytes>=1.2 while
+    new_report.query_id keeps a manual "0x"; the configured-feed match must compare
+    them consistently, or every query_id report falls through to the unconfigured
+    fallback and is evaluated at the default confidence_threshold (0.1) instead of
+    the feed's own 25%/75% thresholds."""
+    cfg = setup
+    thresholds = Thresholds(metric=Metrics.Percentage, alrt_amount=0.25, disp_amount=0.75)
+    monitored_feeds = [MonitoredFeed(eth_usd_median_feed, thresholds)]
+
+    reported = 1293.51  # value encoded in the eth_usd_report_log fixture
+    trusted = reported / 1.3  # exactly 30% deviant: alertable (>=25%), not disputable (<75%)
+
+    for endpoint in cfg.endpoints.find(chain_id=1):
+        cfg.endpoints.endpoints.remove(endpoint)
+    cfg.endpoints.endpoints.append(RPCEndpoint(1, "Goerli", "Infura", os.getenv("NODE_URL"), "etherscan.io"))
+
+    with mock.patch(
+        "disputable_values_monitor.data.general_fetch_new_datapoint", return_value=(trusted, int(time.time()))
+    ):
+        new_report = await parse_new_report_event(
+            cfg, eth_usd_report_log, monitored_feeds=monitored_feeds, confidence_threshold=0.1
+        )
+
+    assert new_report.alertable is True
+    assert new_report.disputable is False
