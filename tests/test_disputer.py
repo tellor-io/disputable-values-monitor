@@ -34,6 +34,30 @@ def _reset_equality_warning_once():
 
 
 @pytest.mark.asyncio
+async def test_dispute_checks_exact_id_after_template(tmp_path, monkeypatch, caplog):
+    btc_id = "0xa6f013ee236804827b77696d350e9f0ac3e879328f2a3021d473a0b778ad78ac"
+    eth_id = "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "disputer-config.yaml").write_text(
+        f"""feeds:
+  - query_type: EVMCall
+    thresholds: {{type: Equality}}
+  - query_id: "{btc_id}"
+    thresholds: {{type: Percentage}}
+"""
+    )
+    config = AutoDisputerConfig(is_disputing=True, confidence_threshold=0.1)
+    cfg = mock.Mock(spec=TelliotConfig)
+
+    await dispute(cfg, config, account=None, new_report=NewReport(query_id=eth_id, disputable=True, chain_id=1))
+    assert "outside selected Monitored Feeds, skipping dispute" in caplog.text
+
+    caplog.clear()
+    await dispute(cfg, config, account=None, new_report=NewReport(query_id=btc_id, disputable=True, chain_id=1))
+    assert "No account provided, skipping eligible dispute" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_not_meant_to_dispute(caplog, disputer_account):
     """test when dispute() is called but a dispute is not meant to be sent"""
 
