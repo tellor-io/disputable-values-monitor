@@ -2,6 +2,7 @@
 
 import os
 from typing import Any
+from typing import Optional
 
 import click
 from discord_webhook import DiscordWebhook
@@ -12,6 +13,13 @@ from disputable_values_monitor import ALWAYS_ALERT_QUERY_TYPES
 def generic_alert(msg: str) -> None:
     """Send a Discord message via webhook."""
     send_discord_msg(msg)
+    return
+
+
+def started_alert(msg: str) -> None:
+    """Send a Discord message announcing the dvm has started monitoring."""
+    MONITOR_NAME = os.getenv("MONITOR_NAME")
+    send_discord_msg(msg, header=f"✅ {MONITOR_NAME} DVM Started ✅\n")
     return
 
 
@@ -85,10 +93,12 @@ def generate_alert_msg(alertable: bool, disputable: bool, link: str) -> str:
         return f"\n❗NEW VALUE❗\n{link}"
 
 
-def send_discord_msg(msg: str) -> None:
-    """Send Discord alert."""
-    MONITOR_NAME = os.getenv("MONITOR_NAME")
-    message = f"❗{MONITOR_NAME} Found Something❗\n"
+def send_discord_msg(msg: str, header: Optional[str] = None) -> None:
+    """Send Discord alert. `header` replaces the default "Found Something" prefix."""
+    if header is None:
+        MONITOR_NAME = os.getenv("MONITOR_NAME")
+        header = f"❗{MONITOR_NAME} Found Something❗\n"
+    message = header
     get_alert_bot_1(message + msg).execute()
     try:
         get_alert_bot_2(message + msg).execute()
