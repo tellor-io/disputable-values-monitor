@@ -21,6 +21,7 @@ from disputable_values_monitor.disputer import _submit_tx_with_retries
 from disputable_values_monitor.disputer import dispute
 from disputable_values_monitor.disputer import get_dispute_fee
 from disputable_values_monitor.utils import NewReport
+from disputable_values_monitor.utils import are_all_attributes_none
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +83,92 @@ async def test_not_meant_to_dispute(caplog, disputer_account):
     assert (
         "Found disputable new report on chain_id 1337 outside selected Monitored Feeds, skipping dispute" in caplog.text
     )
+
+
+@pytest.mark.asyncio
+async def test_dispute_logs_error_on_query_id_failure(caplog, monkeypatch):
+    """A monitored feed whose query_id raises for a non-template reason (a real
+    encode failure) must log an ERROR, not be silently swallowed."""
+
+    report = NewReport(
+        "0xabc123",
+        1679425719,
+        1337,
+        "etherscan.io/",
+        "SpotPrice(ETH,USD)",
+        15.5,
+        "N/A",
+        "N/A",
+        "0x" + "ab" * 32,
+        disputable=True,
+    )
+
+    def exploding_query_id(self):
+        raise ValueError("boom")
+
+    query = eth_usd_median_feed.query
+    assert query is not None and not are_all_attributes_none(query)
+    monkeypatch.setattr(type(query), "query_id", property(exploding_query_id))
+
+    cfg = TelliotConfig()
+    disp_config = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+    disp_config.monitored_feeds = [
+        MonitoredFeed(
+            eth_usd_median_feed,
+            Thresholds(Metrics.Percentage, alrt_amount=0.05, disp_amount=0.05),
+        ),
+    ]
+
+    result = await dispute(cfg, disp_config, account=None, new_report=report)
+    assert result == ""
+    assert "Error while assembling query id" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_dispute_survives_generic_evmcall_first_feed(caplog, disputer_account):
+    """regression: a bad config entry now only skips itself, so a generic
+    EVMCall query_type feed can land as monitored feed #1. Its query_id is
+    not computable (null params), and dispute() used to crash with
+    NameError appending the unbound id when the first feed failed to encode.
+    """
+
+    from telliot_feeds.feeds import DATAFEED_BUILDER_MAPPING
+    from telliot_feeds.feeds import eth_usd_median_feed
+
+    report = NewReport(
+        "0xabc123",
+        1679425719,
+        1337,
+        "etherscan.io/",
+        "EVMCall",
+        15.5,
+        "N/A",
+        "N/A",
+        "0x" + "ab" * 32,
+        disputable=True,
+    )
+
+    cfg = TelliotConfig()
+    disp_config = AutoDisputerConfig(is_disputing=True, confidence_threshold=None)
+    disp_config.monitored_feeds = [
+        # generic template first (query_id raises EncodingTypeError)...
+        MonitoredFeed(
+            DATAFEED_BUILDER_MAPPING["EVMCall"],
+            Thresholds(Metrics.Equality, alrt_amount=None, disp_amount=None),
+        ),
+        # ...with a concrete feed behind it
+        MonitoredFeed(eth_usd_median_feed, Thresholds(Metrics.Percentage, alrt_amount=0.05, disp_amount=0.05)),
+    ]
+
+    # must not raise; template EVMCall is never in disputable ids, eth/usd id still is
+    result = await dispute(cfg, disp_config, account=None, new_report=report)
+    assert result == ""
+    assert "outside selected Monitored Feeds, skipping dispute" in caplog.text
+
+    report.query_id = "0x" + eth_usd_median_feed.query.query_id.hex()
+    result = await dispute(cfg, disp_config, account=None, new_report=report)
+    assert result == ""
+    assert "No account provided, skipping eligible dispute" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -412,3 +499,32 @@ async def test_submit_tx_with_retries_no_retry_on_revert():
     assert not status.ok
     assert tx_receipt is revert_receipt
     assert send.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_configured_feed_thresholds_applied_after_qid_match(setup, eth_usd_report_log):
+    """Regression: HexBytes(...).hex() dropped the 0x prefix in hexbytes>=1.2 while
+    new_report.query_id keeps a manual "0x"; the configured-feed match must compare
+    them consistently, or every query_id report falls through to the unconfigured
+    fallback and is evaluated at the default confidence_threshold (0.1) instead of
+    the feed's own 25%/75% thresholds."""
+    cfg = setup
+    thresholds = Thresholds(metric=Metrics.Percentage, alrt_amount=0.25, disp_amount=0.75)
+    monitored_feeds = [MonitoredFeed(eth_usd_median_feed, thresholds)]
+
+    reported = 1293.51  # value encoded in the eth_usd_report_log fixture
+    trusted = reported / 1.3  # exactly 30% deviant: alertable (>=25%), not disputable (<75%)
+
+    for endpoint in cfg.endpoints.find(chain_id=1):
+        cfg.endpoints.endpoints.remove(endpoint)
+    cfg.endpoints.endpoints.append(RPCEndpoint(1, "Goerli", "Infura", os.getenv("NODE_URL"), "etherscan.io"))
+
+    with mock.patch(
+        "disputable_values_monitor.data.general_fetch_new_datapoint", return_value=(trusted, int(time.time()))
+    ):
+        new_report = await parse_new_report_event(
+            cfg, eth_usd_report_log, monitored_feeds=monitored_feeds, confidence_threshold=0.1
+        )
+
+    assert new_report.alertable is True
+    assert new_report.disputable is False

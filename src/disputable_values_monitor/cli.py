@@ -1,5 +1,6 @@
 """CLI dashboard to display recent values reported to Tellor oracles."""
 
+import json
 import logging
 import warnings
 from time import sleep
@@ -15,14 +16,17 @@ from telliot_core.cli.utils import async_run
 
 from disputable_values_monitor import WAIT_PERIOD
 from disputable_values_monitor.config import AutoDisputerConfig
+from disputable_values_monitor.data import Metrics
 from disputable_values_monitor.data import MonitoredFeed
 from disputable_values_monitor.data import chain_events
 from disputable_values_monitor.data import get_events
+from disputable_values_monitor.data import get_query_type
 from disputable_values_monitor.data import parse_new_report_event
 from disputable_values_monitor.discord import alert
 from disputable_values_monitor.discord import dispute_alert
 from disputable_values_monitor.discord import generic_alert
 from disputable_values_monitor.discord import get_alert_bot_1
+from disputable_values_monitor.discord import started_alert
 from disputable_values_monitor.disputer import dispute
 from disputable_values_monitor.utils import Topics
 from disputable_values_monitor.utils import clear_console
@@ -45,13 +49,73 @@ def print_title_info() -> None:
     click.echo("Disputable Values Monitor Starting... 📒🔎📲")
 
 
+def describe_feed(feed: MonitoredFeed) -> str:
+    """Human-readable one-liner for a monitored feed and its thresholds."""
+    try:
+        descriptor = json.loads(feed.feed.query.descriptor)
+    except (TypeError, ValueError):
+        descriptor = {}
+    label = str(descriptor.get("type") or get_query_type(feed.feed.query))
+    if descriptor.get("asset") and descriptor.get("currency"):
+        label += f" {descriptor['asset'].upper()}/{descriptor['currency'].upper()}"
+    thresholds = feed.thresholds
+    if thresholds.metric == Metrics.Percentage:
+        limits = f"alert>{thresholds.alrt_amount:.0%} dispute>{thresholds.disp_amount:.0%}"
+    elif thresholds.metric == Metrics.Range:
+        limits = f"alert>{thresholds.alrt_amount} dispute>{thresholds.disp_amount}"
+    else:
+        limits = "equality"
+    return f"{label} ({limits})"
+
+
+def format_startup_config(
+    monitored_feeds: List[MonitoredFeed],
+    account: Optional[ChainedAccount],
+    is_disputing: bool,
+    wait: int,
+) -> str:
+    """Build the startup alert body: run mode, poll interval, and feed thresholds."""
+    if is_disputing and account is not None:
+        mode = f"auto-disputing with account: {account.name}"
+    else:
+        mode = "alerts only (no account)"
+    lines = [
+        f"Mode: {mode}",
+        f"Poll interval: {wait}s",
+        f"Monitored feeds ({len(monitored_feeds)}):",
+    ]
+    lines += [f"  - {describe_feed(feed)}" for feed in monitored_feeds]
+    return "\n".join(lines)
+
+
 @click.command()
 @click.option(
-    "-av", "--all-values", is_flag=True, default=False, show_default=True, help="if set, get alerts for all values"
+    "-av",
+    "--all-values",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    help="if set, get alerts for all values",
 )
-@click.option("-a", "--account-name", help="the name of a ChainedAccount to dispute with", type=str)
-@click.option("-pwd", "--password", help="password for your account (req'd if -sc is used)", type=str)
-@click.option("-w", "--wait", help="how long to wait between checks", type=int, default=WAIT_PERIOD)
+@click.option(
+    "-a",
+    "--account-name",
+    help="the name of a ChainedAccount to dispute with",
+    type=str,
+)
+@click.option(
+    "-pwd",
+    "--password",
+    help="password for your account (req'd if -sc is used)",
+    type=str,
+)
+@click.option(
+    "-w",
+    "--wait",
+    help="how long to wait between checks",
+    type=int,
+    default=WAIT_PERIOD,
+)
 @click.option(
     "-d",
     "--is-disputing",
@@ -71,7 +135,12 @@ def print_title_info() -> None:
     type=int,
     default=0,
 )
-@click.option("-sc", "skip_confirmations", help="skip confirm configuration (unsafe start)", is_flag=True)
+@click.option(
+    "-sc",
+    "skip_confirmations",
+    help="skip confirm configuration (unsafe start)",
+    is_flag=True,
+)
 @async_run  # type: ignore[untyped-decorator]  # async_run ships no annotations
 async def main(
     all_values: bool,
@@ -117,6 +186,10 @@ async def start(
     )
     print_title_info()
 
+    if disp_cfg.config_error:
+        logger.error(disp_cfg.config_error)
+        return
+
     if not disp_cfg.monitored_feeds:
         logger.error("No feeds set for monitoring, please check configs in ./disputer-config.yaml")
         return
@@ -137,12 +210,16 @@ async def start(
         logger.error("No account selected for disputing")
         return
 
+    # Password (if any) accepted at this point: announce the monitoring config
+    started_alert(format_startup_config(monitored_feeds, account, is_disputing, wait))
+
     display_rows = []
     displayed_events = set()
 
     sleep(10)
 
     # Build query if filter is set
+    empty_config_logged = False
     while True:
 
         # Reload config every poll: picks up live disputer-config.yaml edits, and
@@ -154,10 +231,16 @@ async def start(
             is_disputing=is_disputing,
             confidence_threshold=confidence_threshold,
         )
+        if disp_cfg.config_error:
+            logger.error(disp_cfg.config_error)
+            return
         if not disp_cfg.monitored_feeds:
-            logger.error("No valid feeds loaded from ./disputer-config.yaml, retrying next poll")
+            if not empty_config_logged:
+                logger.error("No valid feeds loaded from ./disputer-config.yaml, retrying next poll")
+                empty_config_logged = True
             sleep(wait)
             continue
+        empty_config_logged = False
         monitored_feeds = disp_cfg.monitored_feeds
 
         # Fetch NewReport events
@@ -190,7 +273,7 @@ async def start(
                     or HexBytes(Topics.NEW_PROPOSED_ORACLE_ADDRESS) in event.topics
                 ):
                     link = get_tx_explorer_url(cfg=cfg, tx_hash=event.transactionHash.hex())
-                    msg = f"\n❗NEW ORACLE ADDRESS ALERT❗\n{link}"
+                    msg = f"\n❗NEW ORACLE ADDRESS ALERT❗\nChain: {chain_id}\n{link}"
                     generic_alert(msg=msg)
                     continue
 
@@ -222,7 +305,7 @@ async def start(
                 if is_disputing and new_report.disputable:
                     success_msg = await dispute(cfg, disp_cfg, account, new_report)
                     if success_msg:
-                        dispute_alert(success_msg)
+                        dispute_alert(success_msg, new_report)
 
                 display_rows.append(
                     (
