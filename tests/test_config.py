@@ -225,3 +225,72 @@ def test_query_id_accepted_with_and_without_0x_prefix():
 
     assert len(auto_disp_cfg.monitored_feeds) == 1
     assert auto_disp_cfg.monitored_feeds[0].feed.query.query_id.hex() == unprefixed
+
+
+def test_negative_alrt_amount_skips_only_that_feed():
+    """a negative amount is invalid for that feed and must not abort the rest of the config"""
+
+    yaml_content = """
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: -0.1
+        disp_amount: 0.5
+    - query_id: "0xa6f013ee236804827b77696d350e9f0ac3e879328f2a3021d473a0b778ad78ac"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.2
+        disp_amount: 0.5
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=0.05)
+
+    assert auto_disp_cfg.config_error is None
+    assert len(auto_disp_cfg.monitored_feeds) == 1
+    assert auto_disp_cfg.monitored_feeds[0].thresholds.alrt_amount == 0.2
+
+
+def test_explicit_zero_amount_is_kept():
+    """alrt_amount: 0 is a real threshold and must not be replaced by -c"""
+
+    yaml_content = """
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0
+        disp_amount: 0
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=0.1)
+
+    thresholds = auto_disp_cfg.monitored_feeds[0].thresholds
+    assert thresholds.alrt_amount == 0
+    assert thresholds.disp_amount == 0
+
+
+def test_duplicate_query_id_sets_config_error():
+    """the same query id twice is a config error; the monitor must not start on it"""
+
+    yaml_content = """
+    feeds:
+    - query_id: "0x83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.25
+        disp_amount: 0.75
+    - query_id: "83a7f3d48786ac2667503a61e8c415438ed2922eb86a2906e4ee66d9a2ce4992"
+      thresholds:
+        type: Percentage
+        alrt_amount: 0.5
+        disp_amount: 0.9
+    """
+
+    with mock.patch("builtins.open", mock.mock_open(read_data=yaml_content)):
+        auto_disp_cfg = AutoDisputerConfig(is_disputing=True, confidence_threshold=0.1)
+
+    assert auto_disp_cfg.config_error is not None
+    assert "Duplicate query id" in auto_disp_cfg.config_error

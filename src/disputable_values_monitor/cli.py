@@ -90,11 +90,32 @@ def format_startup_config(
 
 @click.command()
 @click.option(
-    "-av", "--all-values", is_flag=True, default=False, show_default=True, help="if set, get alerts for all values"
+    "-av",
+    "--all-values",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    help="if set, get alerts for all values",
 )
-@click.option("-a", "--account-name", help="the name of a ChainedAccount to dispute with", type=str)
-@click.option("-pwd", "--password", help="password for your account (req'd if -sc is used)", type=str)
-@click.option("-w", "--wait", help="how long to wait between checks", type=int, default=WAIT_PERIOD)
+@click.option(
+    "-a",
+    "--account-name",
+    help="the name of a ChainedAccount to dispute with",
+    type=str,
+)
+@click.option(
+    "-pwd",
+    "--password",
+    help="password for your account (req'd if -sc is used)",
+    type=str,
+)
+@click.option(
+    "-w",
+    "--wait",
+    help="how long to wait between checks",
+    type=int,
+    default=WAIT_PERIOD,
+)
 @click.option(
     "-d",
     "--is-disputing",
@@ -114,7 +135,12 @@ def format_startup_config(
     type=int,
     default=0,
 )
-@click.option("-sc", "skip_confirmations", help="skip confirm configuration (unsafe start)", is_flag=True)
+@click.option(
+    "-sc",
+    "skip_confirmations",
+    help="skip confirm configuration (unsafe start)",
+    is_flag=True,
+)
 @async_run  # type: ignore[untyped-decorator]  # async_run ships no annotations
 async def main(
     all_values: bool,
@@ -160,6 +186,10 @@ async def start(
     )
     print_title_info()
 
+    if disp_cfg.config_error:
+        logger.error(disp_cfg.config_error)
+        return
+
     if not disp_cfg.monitored_feeds:
         logger.error("No feeds set for monitoring, please check configs in ./disputer-config.yaml")
         return
@@ -189,6 +219,7 @@ async def start(
     sleep(10)
 
     # Build query if filter is set
+    empty_config_logged = False
     while True:
 
         # Reload config every poll: picks up live disputer-config.yaml edits, and
@@ -200,10 +231,16 @@ async def start(
             is_disputing=is_disputing,
             confidence_threshold=confidence_threshold,
         )
+        if disp_cfg.config_error:
+            logger.error(disp_cfg.config_error)
+            return
         if not disp_cfg.monitored_feeds:
-            logger.error("No valid feeds loaded from ./disputer-config.yaml, retrying next poll")
+            if not empty_config_logged:
+                logger.error("No valid feeds loaded from ./disputer-config.yaml, retrying next poll")
+                empty_config_logged = True
             sleep(wait)
             continue
+        empty_config_logged = False
         monitored_feeds = disp_cfg.monitored_feeds
 
         # Fetch NewReport events
@@ -236,7 +273,7 @@ async def start(
                     or HexBytes(Topics.NEW_PROPOSED_ORACLE_ADDRESS) in event.topics
                 ):
                     link = get_tx_explorer_url(cfg=cfg, tx_hash=event.transactionHash.hex())
-                    msg = f"\n❗NEW ORACLE ADDRESS ALERT❗\n{link}"
+                    msg = f"\n❗NEW ORACLE ADDRESS ALERT❗\nChain: {chain_id}\n{link}"
                     generic_alert(msg=msg)
                     continue
 
@@ -268,7 +305,7 @@ async def start(
                 if is_disputing and new_report.disputable:
                     success_msg = await dispute(cfg, disp_cfg, account, new_report)
                     if success_msg:
-                        dispute_alert(success_msg)
+                        dispute_alert(success_msg, new_report)
 
                 display_rows.append(
                     (

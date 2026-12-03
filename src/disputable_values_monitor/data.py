@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 from dataclasses import dataclass
+from dataclasses import field
 from enum import Enum
 from typing import Any
 from typing import Dict
@@ -36,6 +37,7 @@ from web3.types import LogReceipt
 
 from disputable_values_monitor import ALWAYS_ALERT_QUERY_TYPES
 from disputable_values_monitor import NEW_REPORT_ABI
+from disputable_values_monitor.discord import generate_alert_msg
 from disputable_values_monitor.discord import send_discord_msg
 from disputable_values_monitor.utils import NewReport
 from disputable_values_monitor.utils import alertable_str
@@ -108,6 +110,9 @@ Reportable = Union[str, bytes, float, int, tuple[Any], None]
 class MonitoredFeed(Base):
     feed: DataFeed[Any]
     thresholds: Thresholds
+    # Not part of config identity. Each check records the trusted value it
+    # fetched so the alert can show it; the next check overwrites this.
+    last_trusted_value: Any = field(default=None, init=False, compare=False, repr=False)
 
     async def is_alertable(
         self,
@@ -115,6 +120,7 @@ class MonitoredFeed(Base):
         reported_val: Reportable,
     ) -> Optional[bool]:
         """Check if the reported value is alertable."""
+        self.last_trusted_value = None
         if reported_val is None:
             logger.error("Need reported value to check alertability")
             return None
@@ -122,7 +128,8 @@ class MonitoredFeed(Base):
         if get_query_type(self.feed.query) == "EVMCall":
 
             if not isinstance(reported_val, tuple):
-                return True
+                logger.warning(f"EVMCall reported value is not decodable: {reported_val!r}")
+                return None
 
             block_timestamp = reported_val[1]
             reported_val = HexBytes(reported_val[0])
@@ -146,6 +153,7 @@ class MonitoredFeed(Base):
         if trusted_val is None:
             logger.warning(f"trusted val was {trusted_val}")
             return None
+        self.last_trusted_value = trusted_val
 
         if isinstance(reported_val, (str, bytes, float, int, tuple)) and isinstance(
             trusted_val, (str, bytes, float, int, tuple)
@@ -211,6 +219,7 @@ class MonitoredFeed(Base):
         reported_val: Reportable,
     ) -> Optional[bool]:
         """Check if the reported value is disputable."""
+        self.last_trusted_value = None
         if reported_val is None:
             logger.error("Need reported value to check disputability")
             return None
@@ -218,7 +227,8 @@ class MonitoredFeed(Base):
         if get_query_type(self.feed.query) == "EVMCall":
 
             if not isinstance(reported_val, tuple):
-                return True
+                logger.warning(f"EVMCall reported value is not decodable: {reported_val!r}")
+                return None
 
             block_timestamp = reported_val[1]
             reported_val = HexBytes(reported_val[0])
@@ -242,6 +252,8 @@ class MonitoredFeed(Base):
             if trusted_val is None:
                 logger.warning(f"trusted val was {trusted_val}")
                 return None
+
+        self.last_trusted_value = trusted_val
 
         if isinstance(reported_val, (str, bytes, float, int, tuple)) and isinstance(
             trusted_val, (str, bytes, float, int, tuple)
@@ -409,7 +421,10 @@ async def log_loop(
 
 
 async def chain_events(
-    cfg: TelliotConfig, chain_addy: dict[int, str], topics: list[list[str]], inital_block_offset: int
+    cfg: TelliotConfig,
+    chain_addy: dict[int, str],
+    topics: list[list[str]],
+    inital_block_offset: int,
 ) -> List[List[tuple[int, Any]]]:
     """"""
     events_loop = []
@@ -468,11 +483,22 @@ async def get_events(
     return events_lists
 
 
+def _peek_query_type(query_data: bytes) -> Optional[str]:
+    """Read the query-type string without requiring the type to be in the registry."""
+    try:
+        query_type, _ = eth_abi.decode(["string", "bytes"], query_data)
+    except (OverflowError, eth_abi.exceptions.DecodingError):
+        return None
+    if isinstance(query_type, str):
+        return query_type
+    return None
+
+
 def get_query_from_data(query_data: bytes) -> Optional[Union[AbiQuery, JsonQuery]]:
     for q_type in (JsonQuery, AbiQuery):
         try:
             return q_type.get_query_from_data(query_data)
-        except ValueError:
+        except (ValueError, eth_abi.exceptions.DecodingError):
             pass
     return None
 
@@ -481,8 +507,8 @@ def get_source_from_data(query_data: bytes) -> Optional[DataSource]:
     """Recreate data source using query type thats decoded from query data field"""
     try:
         query_type, encoded_param_values = eth_abi.decode(["string", "bytes"], query_data)
-    except OverflowError:
-        logger.error("OverflowError while decoding query data.")
+    except (OverflowError, eth_abi.exceptions.DecodingError) as e:
+        logger.error(f"Error decoding query data: {e}")
         return None
     try:
         cls = Registry.registry[query_type]
@@ -492,12 +518,52 @@ def get_source_from_data(query_data: bytes) -> Optional[DataSource]:
     params_abi = cls.abi
     param_names = [p["name"] for p in params_abi]
     param_types = [p["type"] for p in params_abi]
-    param_values = eth_abi.decode(param_types, encoded_param_values)
+    try:
+        param_values = eth_abi.decode(param_types, encoded_param_values)
+    except eth_abi.exceptions.DecodingError as e:
+        logger.error(f"Error decoding query parameters for {query_type}: {e}")
+        return None
 
-    source = DATAFEED_BUILDER_MAPPING[query_type].source
+    try:
+        source = DATAFEED_BUILDER_MAPPING[query_type].source
+    except KeyError:
+        logger.error(f"No datafeed builder for query type: {query_type}")
+        return None
     for key, value in zip(param_names, param_values):
         setattr(source, key, value)
     return source
+
+
+def _descriptor_text(query: Any) -> str:
+    """JSON descriptor of a decoded query: type and parameters."""
+    try:
+        descriptor = query.descriptor
+    except Exception:
+        return ""
+    if isinstance(descriptor, str):
+        return descriptor
+    return str(descriptor)
+
+
+def _handle_missing_source(new_report: NewReport) -> None:
+    """Drop a report whose source could not be built.
+
+    A type with no datafeed builder (Snapshot, FileCIDQuery) cannot be compared.
+    Log that, alert with the report details, and let the caller skip it. Other
+    source failures keep the previous log-and-drop behavior.
+    """
+    logger.error(f"Unable to form source from queryData of query type {new_report.query_type}")
+    if new_report.query_type in DATAFEED_BUILDER_MAPPING:
+        return
+    send_discord_msg(
+        generate_alert_msg(
+            False,
+            False,
+            new_report.link,
+            new_report,
+            why="no source",
+        )
+    )
 
 
 async def parse_new_report_event(
@@ -529,18 +595,30 @@ async def parse_new_report_event(
         codec = w3.codec
         event_data = get_event_data(codec, NEW_REPORT_ABI, log)
 
-    q = get_query_from_data(event_data.args._queryData)
-
-    if q is None:
-        logger.error(f"Unable to form query from queryData of query type {new_report.query_type}")
-        return None
-
     new_report.tx_hash = event_data.transactionHash.hex()
     new_report.chain_id = chain_id
     new_report.query_id = "0x" + event_data.args._queryId.hex()
-    new_report.query_type = get_query_type(q)
     new_report.link = get_tx_explorer_url(tx_hash=new_report.tx_hash, cfg=cfg)
     new_report.submission_timestamp = event_data.args._time  # in unix time
+
+    q = get_query_from_data(event_data.args._queryData)
+
+    if q is None:
+        # AutopayAddresses / TellorOracleAddress are not in the telliot-feeds
+        # registry, so query construction fails before the short-circuit below.
+        peeked = _peek_query_type(event_data.args._queryData)
+        if peeked in ALWAYS_ALERT_QUERY_TYPES:
+            new_report.query_type = peeked
+            new_report.asset = "N/A"
+            new_report.currency = "N/A"
+            new_report.value = event_data.args._value
+            new_report.alertable_str = "❗❗❗❗ VERY IMPORTANT DATA SUBMISSION ❗❗❗❗"
+            return new_report
+        logger.error(f"Unable to form query from queryData of query type {peeked}")
+        return None
+
+    new_report.query_type = get_query_type(q)
+    new_report.query_descriptor = _descriptor_text(q)
     new_report.asset = getattr(q, "asset", "N/A")
     new_report.currency = getattr(q, "currency", "N/A")
 
@@ -551,7 +629,15 @@ async def parse_new_report_event(
 
     if new_report.query_type == "SpotPrice":
         if len(event_data.args._value) != 32:
-            send_discord_msg(f"SpotPrice value not 32 bytes! \n{new_report.link}")
+            send_discord_msg(
+                generate_alert_msg(
+                    False,
+                    False,
+                    new_report.link,
+                    new_report,
+                    why="value not 32 bytes",
+                )
+            )
 
     # if query of event matches a query type of the monitored feeds, fill the query parameters
 
@@ -576,7 +662,7 @@ async def parse_new_report_event(
                 if are_all_attributes_none(mf.feed.query):
                     source = get_source_from_data(event_data.args._queryData)
                     if source is None:
-                        logger.error(f"Unable to form source from queryData of query type {new_report.query_type}")
+                        _handle_missing_source(new_report)
                         return None
                     # build a feed for this report without modifying the shared
                     # config entry, so it stays generic for the next EVMCall report
@@ -596,7 +682,7 @@ async def parse_new_report_event(
                 source = get_source_from_data(event_data.args._queryData)
 
                 if source is None:
-                    logger.error(f"Unable to form source from queryData of query type {new_report.query_type}")
+                    _handle_missing_source(new_report)
                     return None
 
                 mf.feed = DataFeed(query=q, source=source)
@@ -615,7 +701,9 @@ async def parse_new_report_event(
     if (new_report.query_id[2:] != monitored_query_id) or (not monitored_feed):
         # build a monitored feed for all feeds not configured
         thresholds = Thresholds(
-            metric=Metrics.Percentage, alrt_amount=confidence_threshold, disp_amount=confidence_threshold
+            metric=Metrics.Percentage,
+            alrt_amount=confidence_threshold,
+            disp_amount=confidence_threshold,
         )
         catalog = query_catalog.find(query_id=new_report.query_id)
         if catalog:
@@ -643,12 +731,18 @@ async def parse_new_report_event(
                 new_report.alertable_str = alertable_str(None, new_report.query_id)
                 new_report.disputable_str = disputable_str(None, new_report.query_id)
                 return new_report
-            feed = DataFeed(query=q, source=get_source_from_data(event_data.args._queryData))
+            source = get_source_from_data(event_data.args._queryData)
+            if source is None:
+                _handle_missing_source(new_report)
+                return None
+            feed = DataFeed(query=q, source=source)
 
         monitored_feed = MonitoredFeed(feed, thresholds)
 
     alertable = await monitored_feed.is_alertable(cfg, new_report.value)
+    new_report.alert_trusted_value = monitored_feed.last_trusted_value
     disputable = await monitored_feed.is_disputable(cfg, new_report.value)
+    new_report.dispute_trusted_value = monitored_feed.last_trusted_value
     if alertable is None:
         # unable to check disputability: keep the report with an unevaluated
         # verdict so it still gets displayed and alerted as a NEW VALUE
