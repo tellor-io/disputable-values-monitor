@@ -200,7 +200,10 @@ async def setup_and_start(is_disputing, config, config_patches=None, skip_confir
         stack.enter_context(patch("builtins.open", side_effect=custom_open_side_effect))
         stack.enter_context(patch("disputable_values_monitor.cli.get_events", get_events_single_pass))
         stack.enter_context(
-            patch("disputable_values_monitor.discord.send_discord_msg", side_effect=lambda _: print("alert sent"))
+            patch(
+                "disputable_values_monitor.discord.send_discord_msg",
+                side_effect=lambda _, header=None: print("alert sent"),
+            )
         )
         stack.enter_context(patch("disputable_values_monitor.cli.TelliotConfig", new=lambda: config))
         stack.enter_context(patch("telliot_feeds.feeds.evm_call_feed.evm_call_feed_example.source.cfg", config))
