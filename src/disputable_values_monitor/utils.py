@@ -57,9 +57,6 @@ class NewReport:
     disputable: Optional[bool] = None
     alertable_str: str = ""
     disputable_str: str = ""
-    query_descriptor: str = ""
-    alert_trusted_value: Any = None
-    dispute_trusted_value: Any = None
 
 
 def alertable_str(alertable: Optional[bool], query_id: str) -> str:
@@ -87,10 +84,7 @@ def clear_console() -> None:
 
 
 def select_account(
-    cfg: TelliotConfig,
-    account: Optional[str],
-    password: Optional[str],
-    skip_confirmations: Optional[bool],
+    cfg: TelliotConfig, account: Optional[str], password: Optional[str], skip_confirmations: Optional[bool]
 ) -> Optional[ChainedAccount]:
     """Select an account for disputing, allow no account to be chosen."""
     accounts = None

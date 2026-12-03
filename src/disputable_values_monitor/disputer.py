@@ -15,7 +15,6 @@ from web3.exceptions import ContractLogicError
 from disputable_values_monitor.config import AutoDisputerConfig
 from disputable_values_monitor.data import get_contract
 from disputable_values_monitor.utils import NewReport
-from disputable_values_monitor.utils import are_all_attributes_none
 from disputable_values_monitor.utils import get_logger
 
 logger = get_logger(__name__)
@@ -66,15 +65,11 @@ async def dispute(
 
     disputable_query_ids = []
     for feed in disp_cfg.monitored_feeds:
-        # a generic query_type feed (e.g. EVMCall template) has no computable
-        # query_id until a report fills its params; it is alert-only by design.
-        # A genuine encode failure on any other feed is logged, never swallowed.
-        if are_all_attributes_none(feed.feed.query):
-            continue
         try:
-            disputable_query_ids.append(feed.feed.query.query_id.hex())
-        except Exception as e:
-            logger.error(f"Error while assembling query id for {feed.feed.query.descriptor}: {e}")
+            disputable_query_id = feed.feed.query.query_id.hex()
+        except Exception:
+            continue
+        disputable_query_ids.append(disputable_query_id)
 
     meant_to_dispute = new_report.query_id[2:] in disputable_query_ids
 

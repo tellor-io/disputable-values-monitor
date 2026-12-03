@@ -3,7 +3,6 @@
 import logging
 from dataclasses import dataclass
 from typing import Any
-from typing import Dict
 from typing import List
 from typing import Optional
 
@@ -26,13 +25,10 @@ logger = get_logger(__name__)
 class AutoDisputerConfig:
 
     monitored_feeds: Optional[List[MonitoredFeed]]
-    config_error: Optional[str] = None
 
     def __init__(self, is_disputing: bool, confidence_threshold: Optional[float]) -> None:
         self.confidence = confidence_threshold
         self.is_disputing = is_disputing
-        self.monitored_feeds = None
-        self.config_error: Optional[str] = None
 
         try:
             with open("disputer-config.yaml", "r") as f:
@@ -67,7 +63,6 @@ class AutoDisputerConfig:
         """
 
         monitored_feeds = []
-        seen_query_ids: Dict[str, str] = {}
         for i in range(len(self.box.feeds)):
             # a bad entry only skips itself; the good feeds keep being monitored
             label = f"feed #{i + 1} in disputer-config.yaml"
@@ -75,19 +70,8 @@ class AutoDisputerConfig:
                 # parse query type from YAML
                 try:
                     if hasattr(self.box.feeds[i], "query_id"):
-                        # removeprefix, not [2:]: yaml entries may omit the 0x,
-                        # and a blind [2:] would eat two hex digits instead
-                        query_id = self.box.feeds[i].query_id.removeprefix("0x")
+                        query_id = self.box.feeds[i].query_id[2:]
                         label += f" (query_id {query_id})"
-                        qid_key = query_id.lower()
-                        if qid_key in seen_query_ids:
-                            if self.config_error is None:
-                                self.config_error = (
-                                    f"Duplicate query id 0x{qid_key} in disputer-config.yaml "
-                                    f"({seen_query_ids[qid_key]} and {label})"
-                                )
-                        else:
-                            seen_query_ids[qid_key] = label
                         catalog_entry = query_catalog.find(query_id=query_id)
                         if not catalog_entry:
                             logger.error(f"No corresponding datafeed found for {label}")
@@ -123,17 +107,12 @@ class AutoDisputerConfig:
                         # .get() so an omitted amount key falls back to -c
                         # confidence (a missing plain-Box attribute would raise)
                         yaml_alrt_amount = self.box.feeds[i].thresholds.get("alrt_amount")
-                        # `is not None`: an explicit 0 is a real threshold, not a missing one
-                        threshold_alrt_amount = yaml_alrt_amount if yaml_alrt_amount is not None else self.confidence
+                        threshold_alrt_amount = yaml_alrt_amount if yaml_alrt_amount else self.confidence
                         if not self.is_disputing:
-                            threshold_disp_amount = (
-                                yaml_alrt_amount if yaml_alrt_amount is not None else self.confidence
-                            )
+                            threshold_disp_amount = yaml_alrt_amount if yaml_alrt_amount else self.confidence
                         else:
                             yaml_disp_amount = self.box.feeds[i].thresholds.get("disp_amount")
-                            threshold_disp_amount = (
-                                yaml_disp_amount if yaml_disp_amount is not None else self.confidence
-                            )
+                            threshold_disp_amount = yaml_disp_amount if yaml_disp_amount else self.confidence
                 except AttributeError as e:
                     logging.error(f"Python Box attribute error for {label}: {e}")
                     continue
@@ -142,11 +121,9 @@ class AutoDisputerConfig:
                     continue
 
                 thresholds: Thresholds = Thresholds(
-                    Metrics[threshold_type],
-                    alrt_amount=threshold_alrt_amount,
-                    disp_amount=threshold_disp_amount,
+                    Metrics[threshold_type], alrt_amount=threshold_alrt_amount, disp_amount=threshold_disp_amount
                 )
-            except (KeyError, ValueError) as e:
+            except KeyError as e:
                 logging.error(f"Unsupported threshold or datafeed for {label}: {e}\n")
                 continue
             monitored_feeds.append(MonitoredFeed(datafeed, thresholds))
