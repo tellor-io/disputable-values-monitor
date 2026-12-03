@@ -28,6 +28,10 @@ WAIT_PERIOD = 7  # seconds between checks for new events
 
 ALWAYS_ALERT_QUERY_TYPES = ("AutopayAddresses", "TellorOracleAddress")
 
+# Chains on which TellorOracleAddress reports may be auto-disputed
+# (see oracle_address map in disputer-config.yaml).
+TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS = frozenset({1, 11155111})
+
 
 # https://goerli.etherscan.io/tx/0x3cb2ac6017b9c2282aba271ac658c55db428edcdd391df646a1928bbe28dd9bd
 EXAMPLE_NEW_REPORT_EVENT = AttributeDict(

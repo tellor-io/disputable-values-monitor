@@ -12,6 +12,7 @@ from telliot_core.apps.telliot_config import TelliotConfig
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
+from disputable_values_monitor import TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS
 from disputable_values_monitor.config import AutoDisputerConfig
 from disputable_values_monitor.data import get_contract
 from disputable_values_monitor.utils import NewReport
@@ -78,11 +79,29 @@ async def dispute(
 
     meant_to_dispute = new_report.query_id[2:] in disputable_query_ids
 
-    if not meant_to_dispute:
-        logger.info(
-            f"Found disputable new report on chain_id {new_report.chain_id}"
-            " outside selected Monitored Feeds, skipping dispute"
-        )
+    # TellorOracleAddress queryIds are not in monitored_feeds; allow them through
+    # when the chain is on the allowlist and has a configured expected address.
+    oracle_addresses = disp_cfg.oracle_address or {}
+    oracle_ok = (
+        new_report.query_type == "TellorOracleAddress"
+        and new_report.chain_id in TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS
+        and new_report.chain_id in oracle_addresses
+    )
+
+    if not meant_to_dispute and not oracle_ok:
+        if (
+            new_report.query_type == "TellorOracleAddress"
+            and new_report.chain_id not in TELLOR_ORACLE_ADDRESS_DISPUTE_CHAIN_IDS
+        ):
+            logger.info(
+                f"Found disputable new report on chain_id {new_report.chain_id} "
+                "not in allowed chains for TellorOracleAddress disputes, skipping dispute"
+            )
+        else:
+            logger.info(
+                f"Found disputable new report on chain_id {new_report.chain_id}"
+                " outside selected Monitored Feeds, skipping dispute"
+            )
         return ""
 
     if account is None:

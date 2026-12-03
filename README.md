@@ -141,6 +141,27 @@ feeds: # please reference https://github.com/tellor-io/dataSpecs/tree/main/types
       alrt_amount: 0.25 # 25%
       disp_amount: 0.75 # 75%
 ```
+
+### Auto-disputing `TellorOracleAddress` reports
+
+The `TellorOracleAddress` query type is used to report the address of the canonical Tellor bridge/oracle contract on a given chain. Any report that differs from the known correct address is **immediately disputable** — no threshold comparison is needed. Every `TellorOracleAddress` report always triggers the "VERY IMPORTANT DATA SUBMISSION" alert; auto-disputing additionally requires configuration.
+
+To enable auto-disputing for this query type, add an `oracle_address` map to `disputer-config.yaml` that lists the **expected** reported answer for each chain you monitor:
+
+```yaml
+oracle_address:
+  1: "0x6ec401744008f4B018Ed9A36f76e6629799Ee50E"        # Ethereum mainnet (palmito bridge)
+  11155111: "0x55355157703A44f7516FBB831333317E98944e32"  # Sepolia testnet (palmito bridge)
+```
+
+- If a `TellorOracleAddress` report on a monitored chain contains **any address other than the one configured for that chain** (compared case-insensitively), the DVM will automatically dispute it.
+- The configured value is the address that should be **reported**, not the oracle pointer stored inside the bridge contract.
+- If the chain is **not** in the `oracle_address` map, the report is flagged for manual review but **not** auto-disputed.
+- Auto-disputing `TellorOracleAddress` is only supported on **Ethereum mainnet (chain_id 1)** and **Sepolia (chain_id 11155111)**. Reports detected on other chains are always skipped, even if configured.
+- Only fresh `NewReport` events are checked; stale values already stored on-chain never alert or dispute by themselves.
+
+> **Note:** Your disputer account must hold enough TRB to cover the dispute fee (retrieved live from the governance contract). If the balance is insufficient the dispute is skipped and a warning is written to `log.txt`. Check your TRB balance and top up if needed before relying on auto-disputing.
+
 3) Start the Disputable-Values-Monitor with the Auto-Disputer enabled:
 ```bash
 cli -d -a AccountName

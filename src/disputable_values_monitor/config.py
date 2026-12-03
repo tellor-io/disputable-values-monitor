@@ -26,12 +26,14 @@ logger = get_logger(__name__)
 class AutoDisputerConfig:
 
     monitored_feeds: Optional[List[MonitoredFeed]]
+    oracle_address: Optional[Dict[int, str]]
     config_error: Optional[str] = None
 
     def __init__(self, is_disputing: bool, confidence_threshold: Optional[float]) -> None:
         self.confidence = confidence_threshold
         self.is_disputing = is_disputing
         self.monitored_feeds = None
+        self.oracle_address = None
         self.config_error: Optional[str] = None
 
         try:
@@ -46,6 +48,19 @@ class AutoDisputerConfig:
         except KeyError as e:
             logging.error(f"Dictionary-style indexing error: {e}")
             return
+
+        if hasattr(self.box, "oracle_address") and self.box.oracle_address:
+            raw = self.box.oracle_address
+            if isinstance(raw, dict):
+                # chain_id -> expected TellorOracleAddress reported answer
+                self.oracle_address = {int(chain_id): str(addr) for chain_id, addr in raw.items()}
+            else:
+                # Legacy single-address format — assume Ethereum mainnet (chain_id 1)
+                logger.warning(
+                    "oracle_address should be a chain_id->address mapping. "
+                    "Falling back to treating the value as a mainnet (chain_id 1) address."
+                )
+                self.oracle_address = {1: str(raw)}
 
         self.monitored_feeds = self.build_monitored_feeds_from_yaml()
 
